@@ -83,17 +83,18 @@ jobs:
       - name: Set up system Python
         # actions/setup-python has no ppc64le toolcache builds.
         # Use the distro Python in a venv so `python` and `pip` are on PATH.
+        # cmake is installed here so pip's build isolation env for zlib-ng can
+        # find it; without it zlib-ng fails with "Permission denied: 'cmake'"
+        # because pip's isolated subprocess finds the repo's cmake/ directory
+        # before the binary.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y python3 python3-venv python3-pip
+          sudo apt-get install -y python3 python3-venv python3-pip cmake
           python3 -m venv "${RUNNER_TEMP}/venv"
           echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
 
       - name: Install python deps
-        # Run from /tmp so pip build backends don't confuse the repo's cmake/
-        # subdirectory with the cmake binary (zlib-ng hits this on ppc64le).
-        run: pip install -r "$GITHUB_WORKSPACE/requirements.txt"
-        working-directory: /tmp
+        run: pip install -r requirements.txt
 
       - name: Adjust git config
         run: |
