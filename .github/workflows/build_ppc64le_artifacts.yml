@@ -1,5 +1,6 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
+# Called by build_ppc64le_rpm_ci.yml for each build stage.
 
 # Reusable workflow: build one TheRock stage on a ppc64le self-hosted runner
 # and stage the resulting artifacts to a local directory on the runner.

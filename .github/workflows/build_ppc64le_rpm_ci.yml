@@ -1,5 +1,6 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
+# See build_ppc64le_artifacts.yml for the per-stage reusable builder.
 
 # Build ROCm from source on a ppc64le self-hosted runner, then package the
 # resulting artifacts as RPMs — all without S3 or AWS credentials.
