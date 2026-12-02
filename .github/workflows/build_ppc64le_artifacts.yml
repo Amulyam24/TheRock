@@ -1,0 +1,158 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Reusable workflow: build one TheRock stage on a ppc64le self-hosted runner
+# and stage the resulting artifacts to a local directory on the runner.
+#
+# Unlike the x86_64 counterpart (multi_arch_build_portable_linux_artifacts.yml)
+# this workflow:
+#   - Runs directly on the runner (no container: ppc64le has no manylinux image)
+#   - Uses THEROCK_LOCAL_STAGING_DIR instead of S3 for artifact storage
+#   - Omits --manylinux from configure_stage.py (manylinux Python paths are
+#     x86_64-container-specific)
+#   - Skips AWS credential setup and log upload steps (no S3 access required)
+
+name: Build ppc64le Stage Artifacts
+
+on:
+  workflow_call:
+    inputs:
+      stage_name:
+        type: string
+        required: true
+        description: "Stage name from BUILD_TOPOLOGY.toml (e.g. compiler-runtime)"
+      stage_display_name:
+        type: string
+        required: true
+        description: "Human-readable label shown in the GitHub Actions UI"
+      timeout_minutes:
+        type: number
+        required: true
+        description: "Job timeout in minutes"
+      amdgpu_family:
+        type: string
+        required: false
+        default: ""
+        description: "GPU family for per-arch stages; empty for generic stages"
+      dist_amdgpu_families:
+        type: string
+        required: true
+        description: "Semicolon-separated list of all GPU families for dist targets"
+      rocm_package_version:
+        type: string
+        required: true
+        description: "ROCm package version string passed to CMake"
+      build_runs_on:
+        type: string
+        required: true
+        description: "Runner label of the ppc64le self-hosted runner"
+      local_staging_dir:
+        type: string
+        required: true
+        description: >-
+          Absolute path on the runner where artifacts are written.
+          Layout: <dir>/<run_id>-linux/<artifact>.tar.zst
+          Must be on a filesystem accessible to all stage jobs in the same run.
+
+permissions:
+  contents: read
+
+jobs:
+  build_stage:
+    name: ${{ inputs.stage_display_name }}
+    runs-on: ${{ inputs.build_runs_on }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    # No container: ppc64le runners execute directly on the host OS.
+    env:
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
+      AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
+      ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
+      STAGE_NAME: ${{ inputs.stage_name }}
+      BUILD_DIR: build
+      # Point artifact_manager.py at the local staging directory instead of S3.
+      THEROCK_LOCAL_STAGING_DIR: ${{ inputs.local_staging_dir }}
+
+    steps:
+      - name: Checkout TheRock
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up system Python
+        # actions/setup-python has no ppc64le toolcache builds.
+        # Use the distro Python in a venv so `python` and `pip` are on PATH.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y python3 python3-venv python3-pip
+          python3 -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Adjust git config
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git config fetch.parallel 10
+
+      - name: Fetch inbound artifacts
+        # Reads from THEROCK_LOCAL_STAGING_DIR (set in env above); no S3/AWS needed.
+        run: |
+          python build_tools/artifact_manager.py fetch \
+            --run-id="${{ github.run_id }}" \
+            --stage="${STAGE_NAME}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --output-dir="${BUILD_DIR}" \
+            --bootstrap
+
+      - name: Fetch submodules
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
+
+      - name: Get stage configuration
+        id: stage_config
+        run: |
+          python build_tools/configure_stage.py \
+            --stage="${STAGE_NAME}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --gha-output
+
+      - name: Install stage python deps
+        if: ${{ steps.stage_config.outputs.pip_install_cmd }}
+        run: | # zizmor: ignore[template-injection]
+          pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
+
+      - name: Configure
+        run: | # zizmor: ignore[template-injection]
+          cmake -B "${BUILD_DIR}" -S . -GNinja \
+            -DTHEROCK_PACKAGE_VERSION="${ROCM_PACKAGE_VERSION}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            ${{ steps.stage_config.outputs.cmake_args }}
+
+      - name: Build stage
+        run: |
+          cmake --build "${BUILD_DIR}" --target "stage-${STAGE_NAME}" therock-artifacts -- -k 0
+
+      - name: Report artifacts
+        if: ${{ !cancelled() }}
+        run: |
+          echo "Artifacts produced:"
+          ls -lh "${BUILD_DIR}"/artifacts/*.tar.zst 2>/dev/null || \
+            ls -lh "${BUILD_DIR}"/artifacts/*.tar.xz 2>/dev/null || \
+            echo "No artifact archives found"
+
+      - name: Push stage artifacts
+        # Writes to THEROCK_LOCAL_STAGING_DIR (set in env above); no S3/AWS needed.
+        run: |
+          python build_tools/artifact_manager.py push \
+            --run-id="${{ github.run_id }}" \
+            --stage="${STAGE_NAME}" \
+            --build-dir="${BUILD_DIR}"

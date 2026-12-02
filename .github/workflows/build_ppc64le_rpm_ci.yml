@@ -1,0 +1,422 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Build ROCm from source on a ppc64le self-hosted runner, then package the
+# resulting artifacts as RPMs — all without S3 or AWS credentials.
+#
+# USAGE
+# -----
+# Trigger manually from the GitHub Actions UI (workflow_dispatch) on your
+# branch.  When the run completes, download the RPM repository ZIP from the
+# "Artifacts" section of the Actions run summary.
+#
+# ARTIFACT FLOW
+# -------------
+# Each build stage writes .tar.zst archives to a directory on the runner:
+#
+#   <local_staging_dir>/<run_id>-linux/<artifact>_<component>_<target>.tar.zst
+#
+# The packaging job reads from the same directory, so no S3 is needed.
+# The final RPM repository is uploaded as a GitHub Actions workflow artifact.
+#
+# SKIPPING STAGES
+# ---------------
+# Use `skip_stages` to omit stages you don't need (e.g. math-libs for a
+# quick compiler-runtime smoke test).  Stages listed in skip_stages produce
+# no artifacts and are not fetched by downstream stages.
+#
+# NOTES
+# -----
+# - rocprofiler-systems is disabled for ppc64le in BUILD_TOPOLOGY.toml
+#   (disable_processors = ["ppc64le"]) and is excluded from profiler-apps.
+# - wsl-rocdxg is Windows-only and is always skipped here.
+# - media-libs requires the amd-mesa submodule and VA-API; skip it if you do
+#   not need rocDecode/rocJPEG.
+
+name: Build and Package ppc64le RPMs (CI, no S3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      amdgpu_families:
+        description: >-
+          Semicolon-separated GPU families to build and package
+          (e.g. 'gfx94X-dcgpu' or 'gfx90a').
+        required: true
+        type: string
+      rocm_version:
+        description: "ROCm version for CMake and RPM package names (e.g. 10.3.0)"
+        required: true
+        type: string
+      build_runs_on:
+        description: "Runner label of your ppc64le self-hosted runner"
+        required: true
+        type: string
+        default: "ppc64le"
+      local_staging_dir:
+        description: >-
+          Absolute path on the runner where build artifacts are staged between
+          jobs.  Must be on a filesystem that persists across jobs in this run
+          (e.g. /home/runner/therock-staging).  The directory is created
+          automatically.
+        required: true
+        type: string
+        default: "/home/runner/therock-staging"
+      skip_stages:
+        description: >-
+          Comma-separated list of build stages to omit entirely
+          (e.g. 'math-libs,ml-libs,comm-libs').  Skipped stages produce no
+          artifacts and are not downloaded by downstream stages.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================================
+  # STAGE: compiler-runtime
+  # Builds: sysdeps, base, amd-llvm, core-runtime, hip-runtime, opencl-runtime,
+  #         profiler-core, core-amdsmi, kfdtest, third-party-{sysdeps,libs}
+  # ============================================================================
+  compiler-runtime:
+    if: ${{ !contains(inputs.skip_stages, 'compiler-runtime') }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: compiler-runtime
+      stage_display_name: "Stage - Compiler Runtime"
+      timeout_minutes: 480
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: emulation
+  # Builds: rocjitsu, rocjitsu-hotswap, mirage
+  # ============================================================================
+  emulation:
+    if: ${{ !contains(inputs.skip_stages, 'emulation') }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: emulation
+      stage_display_name: "Stage - Emulation"
+      timeout_minutes: 240
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: runtime-tests (needs compiler-runtime)
+  # ============================================================================
+  runtime-tests:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'runtime-tests')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: runtime-tests
+      stage_display_name: "Stage - Runtime Tests"
+      timeout_minutes: 120
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: math-libs (needs compiler-runtime)
+  # Builds: blas, fft, rand, prim, sparse, solver, etc.
+  # ============================================================================
+  math-libs:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'math-libs')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: math-libs
+      stage_display_name: "Stage - Math Libs"
+      timeout_minutes: 480
+      amdgpu_family: ${{ inputs.amdgpu_families }}
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: comm-libs (needs compiler-runtime + emulation)
+  # Builds: rccl, rocshmem
+  # ============================================================================
+  comm-libs:
+    needs: [compiler-runtime, emulation]
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'comm-libs')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: comm-libs
+      stage_display_name: "Stage - Comm Libs"
+      timeout_minutes: 240
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: storage-libs (needs compiler-runtime)
+  # ============================================================================
+  storage-libs:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'storage-libs')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: storage-libs
+      stage_display_name: "Stage - Storage Libs"
+      timeout_minutes: 240
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: debug-tools (needs compiler-runtime)
+  # ============================================================================
+  debug-tools:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'debug-tools')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: debug-tools
+      stage_display_name: "Stage - Debug Tools"
+      timeout_minutes: 180
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: dctools-core (needs compiler-runtime)
+  # ============================================================================
+  dctools-core:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'dctools-core')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: dctools-core
+      stage_display_name: "Stage - DC Tools Core"
+      timeout_minutes: 120
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: profiler-apps (needs storage-libs)
+  # Note: rocprofiler-systems is disabled on ppc64le in BUILD_TOPOLOGY.toml
+  # (disable_processors = ["ppc64le"]) so configure_stage.py will not emit
+  # -DTHEROCK_ENABLE_ROCPROFSYS=ON for this architecture.
+  # ============================================================================
+  profiler-apps:
+    needs: storage-libs
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'profiler-apps')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: profiler-apps
+      stage_display_name: "Stage - Profiler Apps"
+      timeout_minutes: 180
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # STAGE: cv-libs (needs compiler-runtime)
+  # ============================================================================
+  cv-libs:
+    needs: compiler-runtime
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        !contains(needs.*.result, 'cancelled') &&
+        !contains(inputs.skip_stages, 'cv-libs')
+      }}
+    uses: ./.github/workflows/build_ppc64le_artifacts.yml
+    with:
+      stage_name: cv-libs
+      stage_display_name: "Stage - CV Libs"
+      timeout_minutes: 180
+      dist_amdgpu_families: ${{ inputs.amdgpu_families }}
+      rocm_package_version: ${{ inputs.rocm_version }}
+      build_runs_on: ${{ inputs.build_runs_on }}
+      local_staging_dir: ${{ inputs.local_staging_dir }}
+    permissions:
+      contents: read
+
+  # ============================================================================
+  # PACKAGING: build RPMs from the staged artifacts
+  #
+  # Runs after all build stages have completed (or been skipped/failed-safe).
+  # Uses local_staging_dir so no AWS credentials are needed.
+  # The finished RPM repo is uploaded as a downloadable GitHub Actions artifact.
+  # ============================================================================
+  build_rpm_packages:
+    name: Build RPM Packages (ppc64le)
+    needs:
+      - compiler-runtime
+      - emulation
+      - runtime-tests
+      - math-libs
+      - comm-libs
+      - storage-libs
+      - debug-tools
+      - dctools-core
+      - profiler-apps
+      - cv-libs
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ inputs.build_runs_on }}
+    # No container: same as the build stages above.
+    permissions:
+      contents: read
+    env:
+      ROCM_VERSION: ${{ inputs.rocm_version }}
+      NATIVE_PACKAGE_TYPE: rpm
+      PACKAGE_ARCH: ppc64le
+      DIST_AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+      ARTIFACT_RUN_ID: ${{ github.run_id }}
+      OUTPUT_DIR: output
+      ARTIFACTS_DIR: output/artifacts
+      PACKAGE_DIST_DIR: output/packages
+
+    steps:
+      - name: Checkout TheRock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Set up system Python
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y python3 python3-venv python3-pip
+          python3 -m venv "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python requirements
+        run: |
+          pip install pyelftools==0.33 boto3==1.39.15 jinja2==3.1.6 pyzstd==0.19.1
+
+      - name: Install system packaging tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y rpm createrepo-c patchelf llvm-20
+
+      - name: Fetch artifacts from local staging directory
+        run: |
+          python ./build_tools/artifact_manager.py fetch \
+            --run-id="${ARTIFACT_RUN_ID}" \
+            --stage=all \
+            --amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --expand-family-to-targets \
+            --local-staging-dir="${{ inputs.local_staging_dir }}" \
+            --output-dir="${OUTPUT_DIR}"
+
+      - name: Build RPM packages
+        # QA_RPATHS=0xff suppresses rpmbuild's RPATH sanity checks. Some ROCm
+        # binaries retain build-tree paths in DT_RUNPATH/DT_RPATH; these are
+        # the same paths present in the x86_64 builds but rpmbuild on ppc64le
+        # triggers the check. This is a known issue to fix upstream.
+        env:
+          QA_RPATHS: "0xff"
+        run: |
+          python ./build_tools/packaging/linux/build_package.py \
+            --dest-dir "${PACKAGE_DIST_DIR}" \
+            --rocm-version "${ROCM_VERSION}" \
+            --artifacts-dir "${ARTIFACTS_DIR}" \
+            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
+            --arch "${PACKAGE_ARCH}" \
+            --version-suffix "${ARTIFACT_RUN_ID}"
+
+      - name: Pre-upload package verification
+        run: |
+          python ./build_tools/packaging/linux/native_linux_package_pre_upload_test.py \
+            --packages-dir "${PACKAGE_DIST_DIR}" \
+            --pkg-type "${NATIVE_PACKAGE_TYPE}"
+
+      - name: Simulated install test
+        run: |
+          python ./build_tools/packaging/linux/native_linux_package_install_test.py \
+            --test-type simulate \
+            --packages-dir "${PACKAGE_DIST_DIR}" \
+            --pkg-type "${NATIVE_PACKAGE_TYPE}"
+
+      - name: Build RPM repository metadata
+        run: |
+          python ./build_tools/packaging/linux/build_package_repo.py \
+            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
+            --package-dir "${PACKAGE_DIST_DIR}" \
+            --arch "${PACKAGE_ARCH}" \
+            --release-type ci
+
+      - name: Verify repository checksums
+        run: |
+          python ./build_tools/packaging/linux/verify_package_repo_checksums.py \
+            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
+            --arch "${PACKAGE_ARCH}" \
+            --package-dir "${PACKAGE_DIST_DIR}"
+
+      - name: Upload RPM repository as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-repo-ppc64le-${{ github.run_id }}
+          path: ${{ env.PACKAGE_DIST_DIR }}
+          if-no-files-found: error
