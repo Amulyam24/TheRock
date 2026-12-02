@@ -80,16 +80,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up system Python
+      - name: Set up system dependencies
         # actions/setup-python has no ppc64le toolcache builds.
         # Use the distro Python in a venv so `python` and `pip` are on PATH.
-        # cmake is installed here so pip's build isolation env for zlib-ng can
-        # find it; without it zlib-ng fails with "Permission denied: 'cmake'"
-        # because pip's isolated subprocess finds the repo's cmake/ directory
-        # before the binary.
+        # cmake: needed by pip's build isolation env for zlib-ng (fails with
+        #   "Permission denied: 'cmake'" without it, because pip's subprocess
+        #   finds the repo cmake/ directory before the binary).
+        # gh: not pre-installed on bare runners (unlike the manylinux container);
+        #   needed by fetch_sources.py for authenticated submodule clones.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y python3 python3-venv python3-pip cmake
+          # Install GitHub CLI from the official apt source.
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+            | sudo tee /etc/apt/sources.list.d/github-cli.list
+          sudo apt-get update -q
+          sudo apt-get install -y gh
           python3 -m venv "${RUNNER_TEMP}/venv"
           echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
 
