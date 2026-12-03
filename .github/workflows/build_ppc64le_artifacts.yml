@@ -97,7 +97,10 @@ jobs:
 
       - name: Adjust git config
         run: |
-          git config --global --add safe.directory "$PWD"
+          # The job runs as root in the container, but the bind-mounted
+          # workspace (and its submodule checkouts) can be owned by the runner
+          # user, so whitelist every path, not just the top-level checkout.
+          git config --global --add safe.directory '*'
           git config fetch.parallel 10
 
       - name: Setup ccache
