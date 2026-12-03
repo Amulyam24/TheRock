@@ -15,13 +15,21 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 ######## Packaging tools ########
+# The default apt sources use http://, and some build networks only allow
+# outbound https. Switch to https; the base image has no ca-certificates, so
+# bootstrap it with peer verification off (apt still checks package GPG
+# signatures), then update normally.
+#
 # rpm:           rpmbuild
 # createrepo-c:  repodata/ generation (build_package_repo.py)
 # patchelf:      RUNPATH -> RPATH conversion (runpath_to_rpath.py)
 # llvm-20:       llvm-strip-20 / llvm-objcopy-20 referenced by rpm_specfile.j2
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::https::Verify-Peer=false update \
+    && apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends \
         ca-certificates \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
         createrepo-c \
         git \
         llvm-20 \
