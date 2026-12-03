@@ -72,11 +72,24 @@ jobs:
       image: ${{ inputs.container_image }}
       # Stage jobs hand artifacts to each other through a host directory, so it
       # must be visible inside the container at the same path.
+      # The ccache directory lives outside the workspace on the host so it
+      # survives between runs (actions/checkout cleans untracked files in the
+      # workspace). It is a sibling of the staging dir, created by Docker if
+      # missing.
       volumes:
         - ${{ inputs.local_staging_dir }}:${{ inputs.local_staging_dir }}
+        - ${{ inputs.local_staging_dir }}-ccache:/ccache
     env:
       CCACHE_CONFIGPATH: ${{ github.workspace }}/.ccache/ccache.conf
-      CACHE_DIR: ${{ github.workspace }}/.container-cache
+      CACHE_DIR: /ccache
+      # setup_ccache.py's local preset caps the cache at 10G, far too small for
+      # LLVM plus per-GPU device code. The environment variable overrides the
+      # config file. Make sure the host disk has this much free space.
+      CCACHE_MAXSIZE: 50G
+      # LLVM links and Flang compiles use many GB each; unbounded, 64 parallel
+      # jobs can exhaust RAM (no swap on the runner). Sized for ~96 GB free.
+      LLVM_PARALLEL_LINK_JOBS: 4
+      FLANG_PARALLEL_COMPILE_JOBS: 8
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
@@ -155,6 +168,8 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            -DLLVM_PARALLEL_LINK_JOBS="${LLVM_PARALLEL_LINK_JOBS}" \
+            -DFLANG_PARALLEL_COMPILE_JOBS="${FLANG_PARALLEL_COMPILE_JOBS}" \
             ${{ steps.stage_config.outputs.cmake_args }}
 
       - name: Build stage
