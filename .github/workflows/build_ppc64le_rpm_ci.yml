@@ -3,12 +3,13 @@
 # See build_ppc64le_artifacts.yml for the per-stage reusable builder.
 
 # Build ROCm from source on a ppc64le self-hosted runner, then package the
-# resulting artifacts as RPMs — all without S3 or AWS credentials.
+# resulting artifacts as RPMs — all without S3 or AWS credentials. The workflow
+# ends at the RPM build; package verification and install tests are not run.
 #
 # USAGE
 # -----
 # Trigger manually from the GitHub Actions UI (workflow_dispatch) on your
-# branch.  When the run completes, download the RPM repository ZIP from the
+# branch.  When the run completes, download the RPM ZIP from the
 # "Artifacts" section of the Actions run summary.
 #
 # ARTIFACT FLOW
@@ -18,7 +19,7 @@
 #   <local_staging_dir>/<run_id>-linux/<artifact>_<component>_<target>.tar.zst
 #
 # The packaging job reads from the same directory, so no S3 is needed.
-# The final RPM repository is uploaded as a GitHub Actions workflow artifact.
+# The built RPMs are uploaded as a GitHub Actions workflow artifact.
 #
 # SKIPPING STAGES
 # ---------------
@@ -41,8 +42,9 @@ on:
     inputs:
       amdgpu_families:
         description: >-
-          Semicolon-separated GPU families to build and package
-          (e.g. 'gfx94X-dcgpu' or 'gfx90a').
+          Semicolon-separated GPU families or targets to build and package
+          (e.g. 'gfx90a;gfx950' for MI210 + MI350, or 'gfx94X-dcgpu').
+          math-libs runs once per entry.
         required: true
         type: string
       rocm_version:
@@ -63,6 +65,22 @@ on:
         required: true
         type: string
         default: "/home/runner/therock-staging"
+      container_image:
+        description: >-
+          ppc64le manylinux build image published by
+          publish_build_manylinux_ppc64le.yml (lowercase GHCR reference).
+        required: true
+        type: string
+        default: "ghcr.io/amulyam24/therock_build_manylinux_ppc64le:ppc64le-builds"
+      package_container_image:
+        description: >-
+          ppc64le Ubuntu image used to assemble the RPMs, published by
+          publish_build_manylinux_ppc64le.yml from
+          dockerfiles/package_ubuntu24_04_ppc64le.Dockerfile (lowercase GHCR
+          reference).
+        required: true
+        type: string
+        default: "ghcr.io/amulyam24/therock_package_ubuntu24_04_ppc64le:ppc64le-builds"
       skip_stages:
         description: >-
           Comma-separated list of build stages to omit entirely
@@ -76,6 +94,36 @@ permissions:
   contents: read
 
 jobs:
+  # ============================================================================
+  # SETUP: split amdgpu_families into a JSON list for the per-family math-libs
+  # matrix. configure_stage.py passes a per-arch family to CMake unquoted, so a
+  # ';'-separated list in one job would be split by the shell. Building one
+  # family per job (as the x86_64 pipeline does) avoids that.
+  # ============================================================================
+  setup:
+    name: Resolve GPU family matrix
+    runs-on: ${{ inputs.build_runs_on }}
+    outputs:
+      families_json: ${{ steps.split.outputs.families_json }}
+    permissions:
+      contents: read
+    steps:
+      - name: Split amdgpu_families
+        id: split
+        env:
+          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+        run: |
+          json="["
+          IFS=';' read -ra families <<< "${AMDGPU_FAMILIES}"
+          for family in "${families[@]}"; do
+            family="${family//[[:space:]]/}"
+            [ -n "${family}" ] || continue
+            json+="\"${family}\","
+          done
+          json="${json%,}]"
+          echo "Per-family matrix: ${json}"
+          echo "families_json=${json}" >> "$GITHUB_OUTPUT"
+
   # ============================================================================
   # STAGE: compiler-runtime
   # Builds: sysdeps, base, amd-llvm, core-runtime, hip-runtime, opencl-runtime,
@@ -91,6 +139,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -109,6 +158,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -132,6 +182,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -141,22 +192,28 @@ jobs:
   # Builds: blas, fft, rand, prim, sparse, solver, etc.
   # ============================================================================
   math-libs:
-    needs: compiler-runtime
+    needs: [setup, compiler-runtime]
     if: >-
       ${{
         !failure() && !cancelled() &&
         !contains(needs.*.result, 'cancelled') &&
         !contains(inputs.skip_stages, 'math-libs')
       }}
+    strategy:
+      # Let every family finish so one failure does not hide the others.
+      fail-fast: false
+      matrix:
+        amdgpu_family: ${{ fromJSON(needs.setup.outputs.families_json) }}
     uses: ./.github/workflows/build_ppc64le_artifacts.yml
     with:
       stage_name: math-libs
-      stage_display_name: "Stage - Math Libs"
+      stage_display_name: "Stage - Math Libs (${{ matrix.amdgpu_family }})"
       timeout_minutes: 480
-      amdgpu_family: ${{ inputs.amdgpu_families }}
+      amdgpu_family: ${{ matrix.amdgpu_family }}
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -181,6 +238,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -204,6 +262,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -227,6 +286,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -250,6 +310,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -276,6 +337,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -299,6 +361,7 @@ jobs:
       dist_amdgpu_families: ${{ inputs.amdgpu_families }}
       rocm_package_version: ${{ inputs.rocm_version }}
       build_runs_on: ${{ inputs.build_runs_on }}
+      container_image: ${{ inputs.container_image }}
       local_staging_dir: ${{ inputs.local_staging_dir }}
     permissions:
       contents: read
@@ -308,7 +371,7 @@ jobs:
   #
   # Runs after all build stages have completed (or been skipped/failed-safe).
   # Uses local_staging_dir so no AWS credentials are needed.
-  # The finished RPM repo is uploaded as a downloadable GitHub Actions artifact.
+  # The built RPMs are uploaded as a downloadable GitHub Actions artifact.
   # ============================================================================
   build_rpm_packages:
     name: Build RPM Packages (ppc64le)
@@ -325,7 +388,13 @@ jobs:
       - cv-libs
     if: ${{ !cancelled() && !failure() }}
     runs-on: ${{ inputs.build_runs_on }}
-    # No container: same as the build stages above.
+    # Mirrors the x86_64 packaging job, which assembles RPMs in an Ubuntu
+    # container. The staging directory is mounted at the same path so
+    # artifact_manager.py can read what the build stages wrote.
+    container:
+      image: ${{ inputs.package_container_image }}
+      volumes:
+        - ${{ inputs.local_staging_dir }}:${{ inputs.local_staging_dir }}
     permissions:
       contents: read
     env:
@@ -345,22 +414,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up system Python
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y python3 python3-venv python3-pip
-          python3 -m venv "${RUNNER_TEMP}/venv"
-          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
-
-      - name: Install Python requirements
-        run: |
-          pip install pyelftools==0.33 boto3==1.39.15 jinja2==3.1.6 pyzstd==0.19.1
-
-      - name: Install system packaging tools
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y rpm createrepo-c patchelf llvm-20
-
+      # Python requirements and packaging tools (rpm, createrepo-c, patchelf,
+      # llvm-20) are baked into the container image.
       - name: Fetch artifacts from local staging directory
         run: |
           python ./build_tools/artifact_manager.py fetch \
@@ -387,37 +442,11 @@ jobs:
             --arch "${PACKAGE_ARCH}" \
             --version-suffix "${ARTIFACT_RUN_ID}"
 
-      - name: Pre-upload package verification
-        run: |
-          python ./build_tools/packaging/linux/native_linux_package_pre_upload_test.py \
-            --packages-dir "${PACKAGE_DIST_DIR}" \
-            --pkg-type "${NATIVE_PACKAGE_TYPE}"
-
-      - name: Simulated install test
-        run: |
-          python ./build_tools/packaging/linux/native_linux_package_install_test.py \
-            --test-type simulate \
-            --packages-dir "${PACKAGE_DIST_DIR}" \
-            --pkg-type "${NATIVE_PACKAGE_TYPE}"
-
-      - name: Build RPM repository metadata
-        run: |
-          python ./build_tools/packaging/linux/build_package_repo.py \
-            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
-            --package-dir "${PACKAGE_DIST_DIR}" \
-            --arch "${PACKAGE_ARCH}" \
-            --release-type ci
-
-      - name: Verify repository checksums
-        run: |
-          python ./build_tools/packaging/linux/verify_package_repo_checksums.py \
-            --pkg-type "${NATIVE_PACKAGE_TYPE}" \
-            --arch "${PACKAGE_ARCH}" \
-            --package-dir "${PACKAGE_DIST_DIR}"
-
-      - name: Upload RPM repository as workflow artifact
+      # Verification, install tests and repository metadata are intentionally
+      # skipped for now; the RPMs are tested on a separate machine.
+      - name: Upload RPMs as workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rpm-repo-ppc64le-${{ github.run_id }}
+          name: rpms-ppc64le-${{ github.run_id }}
           path: ${{ env.PACKAGE_DIST_DIR }}
           if-no-files-found: error

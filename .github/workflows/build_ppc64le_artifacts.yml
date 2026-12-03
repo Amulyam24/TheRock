@@ -5,13 +5,14 @@
 # Reusable workflow: build one TheRock stage on a ppc64le self-hosted runner
 # and stage the resulting artifacts to a local directory on the runner.
 #
-# Unlike the x86_64 counterpart (multi_arch_build_portable_linux_artifacts.yml)
-# this workflow:
-#   - Runs directly on the runner (no container: ppc64le has no manylinux image)
+# Like the x86_64 counterpart (multi_arch_build_portable_linux_artifacts.yml)
+# this workflow builds inside the manylinux build container (here the ppc64le
+# image from dockerfiles/build_manylinux_ppc64le.Dockerfile, published by
+# publish_build_manylinux_ppc64le.yml). Unlike x86_64 it:
 #   - Uses THEROCK_LOCAL_STAGING_DIR instead of S3 for artifact storage
-#   - Omits --manylinux from configure_stage.py (manylinux Python paths are
-#     x86_64-container-specific)
+#   - Uses a local-only ccache (no AMD remote cache)
 #   - Skips AWS credential setup and log upload steps (no S3 access required)
+#   - Authenticates git with a credential helper (the image has no gh CLI)
 
 name: Build ppc64le Stage Artifacts
 
@@ -47,6 +48,10 @@ on:
         type: string
         required: true
         description: "Runner label of the ppc64le self-hosted runner"
+      container_image:
+        type: string
+        required: true
+        description: "ppc64le manylinux build image (lowercase GHCR reference)"
       local_staging_dir:
         type: string
         required: true
@@ -63,8 +68,15 @@ jobs:
     name: ${{ inputs.stage_display_name }}
     runs-on: ${{ inputs.build_runs_on }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
-    # No container: ppc64le runners execute directly on the host OS.
+    container:
+      image: ${{ inputs.container_image }}
+      # Stage jobs hand artifacts to each other through a host directory, so it
+      # must be visible inside the container at the same path.
+      volumes:
+        - ${{ inputs.local_staging_dir }}:${{ inputs.local_staging_dir }}
     env:
+      CCACHE_CONFIGPATH: ${{ github.workspace }}/.ccache/ccache.conf
+      CACHE_DIR: ${{ github.workspace }}/.container-cache
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
@@ -80,27 +92,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up system dependencies
-        # actions/setup-python has no ppc64le toolcache builds.
-        # Use the distro Python in a venv so `python` and `pip` are on PATH.
-        # cmake: needed by pip's build isolation env for zlib-ng (fails with
-        #   "Permission denied: 'cmake'" without it, because pip's subprocess
-        #   finds the repo cmake/ directory before the binary).
-        # gh: not pre-installed on bare runners (unlike the manylinux container);
-        #   needed by fetch_sources.py for authenticated submodule clones.
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y python3 python3-venv python3-pip cmake
-          # Install GitHub CLI from the official apt source.
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-            | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-            | sudo tee /etc/apt/sources.list.d/github-cli.list
-          sudo apt-get update -q
-          sudo apt-get install -y gh
-          python3 -m venv "${RUNNER_TEMP}/venv"
-          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
-
       - name: Install python deps
         run: pip install -r requirements.txt
 
@@ -108,6 +99,15 @@ jobs:
         run: |
           git config --global --add safe.directory "$PWD"
           git config fetch.parallel 10
+
+      - name: Setup ccache
+        # Local-only cache; the default release-type presets point at AMD's
+        # cluster-internal remote cache, which is unreachable from a fork.
+        run: |
+          ./build_tools/setup_ccache.py \
+            --config-preset local \
+            --dir "$(dirname "$CCACHE_CONFIGPATH")" \
+            --local-path "$CACHE_DIR/ccache"
 
       - name: Fetch inbound artifacts
         # Reads from THEROCK_LOCAL_STAGING_DIR (set in env above); no S3/AWS needed.
@@ -124,7 +124,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh auth setup-git --hostname github.com
+          # The image has no gh CLI (no ppc64le release); use a credential
+          # helper that serves the workflow token for github.com instead.
+          git config --global credential.https://github.com.helper \
+            '!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
           ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
 
       - name: Get stage configuration
@@ -134,6 +137,7 @@ jobs:
             --stage="${STAGE_NAME}" \
             --amdgpu-families="${AMDGPU_FAMILIES}" \
             --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --manylinux \
             --gha-output
 
       - name: Install stage python deps

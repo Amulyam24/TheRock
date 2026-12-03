@@ -9,16 +9,24 @@ on:
         type: string
       DOCKER_IMAGE_NAME:
         type: string
+      RUNS_ON:
+        type: string
+        default: ubuntu-26.04
+        description: "Runner label; override for non-x86_64 images"
+      IMAGE_OWNER:
+        type: string
+        default: ROCm
+        description: "GHCR namespace; override to publish from a fork"
 
 permissions:
   contents: read
 
 jobs:
   build-and-push-image:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.RUNS_ON }}
     env:
       REGISTRY: ghcr.io
-      IMAGE_NAME: ROCm/${{ inputs.DOCKER_IMAGE_NAME }}
+      IMAGE_NAME: ${{ inputs.IMAGE_OWNER }}/${{ inputs.DOCKER_IMAGE_NAME }}
     # Sets the permissions granted to the `GITHUB_TOKEN` for the actions in this job.
     permissions:
       contents: read
@@ -37,6 +45,13 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # GHCR repository names must be lowercase, but IMAGE_OWNER may be a
+      # mixed-case GitHub owner (e.g. a fork under "Amulyam24").
+      - name: Lowercase image name
+        id: image
+        run: |
+          echo "name=$(echo "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       # Sanitization of tag names is done automatically by the metadata-action
       - name: Determine Docker tag
@@ -59,7 +74,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}
           tags: |
             type=schedule
             type=ref,event=branch,enable={{is_default_branch}}
