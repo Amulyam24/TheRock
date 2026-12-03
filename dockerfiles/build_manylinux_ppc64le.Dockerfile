@@ -57,7 +57,16 @@ RUN ./install_rust.sh "${RUST_VERSION}" && rm -rf /install-rust
 ######## Yum Packages #######
 # See the x86_64 Dockerfile for the rationale (gcc-toolset pin, no -devel
 # packages besides the toolchain ones).
-RUN yum install -y epel-release && \
+#
+# The AlmaLinux mirrorlist hands back http:// mirrors, and the build network
+# only allows outbound https. Use the https baseurl that ships commented out in
+# each repo file, and fail early if it is not there.
+#
+# epel-release is not installed here (the x86_64 image does): every package
+# below comes from the AlmaLinux BaseOS/AppStream repos, and EPEL's metalink
+# also resolves to http mirrors.
+RUN sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#[[:space:]]*baseurl=|baseurl=|' /etc/yum.repos.d/*.repo && \
+    grep -rq '^baseurl=https://' /etc/yum.repos.d/ && \
     yum remove -y gcc-toolset* && \
     yum install -y \
       gcc-toolset-13-binutils \
