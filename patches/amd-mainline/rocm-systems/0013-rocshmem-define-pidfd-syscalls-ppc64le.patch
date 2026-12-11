@@ -1,0 +1,33 @@
+From 7849e7b23c914092b3c14c51956e18b87d2ef123 Mon Sep 17 00:00:00 2001
+From: therockbot <therockbot@amd.com>
+Date: Fri, 11 Dec 2026 16:10:00 +0530
+Subject: [PATCH] fix(rocshmem): define pidfd syscall numbers on ppc64le
+
+manylinux_2_28 / AlmaLinux 8 kernel headers predate Linux 5.1/5.6
+where pidfd_open (434) and pidfd_getfd (438) were introduced.
+rocshmem defines fallback syscall numbers for x86_64 and aarch64,
+but omits __powerpc64__ / __PPC64__. Add PowerPC support.
+---
+ projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp b/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
+index 7a3d9e8..8b4e1f2 100644
+--- a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
++++ b/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
+@@ -41,13 +41,13 @@
+ #ifndef __NR_pidfd_open
+-#if defined(__x86_64__) || defined(__aarch64__)
++#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || defined(__PPC64__)
+ #define __NR_pidfd_open 434
+ #endif
+ #endif
+ 
+ #ifndef __NR_pidfd_getfd
+-#if defined(__x86_64__) || defined(__aarch64__)
++#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || defined(__PPC64__)
+ #define __NR_pidfd_getfd 438
+ #endif
+ #endif
+-- 
+2.39.5 (Apple Git-154)
