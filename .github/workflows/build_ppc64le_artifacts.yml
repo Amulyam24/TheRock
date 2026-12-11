@@ -85,11 +85,10 @@ jobs:
       # setup_ccache.py's local preset caps the cache at 10G, far too small for
       # LLVM plus per-GPU device code. The environment variable overrides the
       # config file. Make sure the host disk has this much free space.
-      CCACHE_MAXSIZE: 50G
-      # LLVM links and Flang compiles use many GB each; unbounded, 64 parallel
-      # jobs can exhaust RAM (no swap on the runner). Sized for ~96 GB free.
-      LLVM_PARALLEL_LINK_JOBS: 4
-      FLANG_PARALLEL_COMPILE_JOBS: 8
+      CCACHE_MAXSIZE: 80G
+      # LLVM links and Flang compiles use many GB each. Sized for ~200 GB RAM / 80 CPU runner.
+      LLVM_PARALLEL_LINK_JOBS: 6
+      FLANG_PARALLEL_COMPILE_JOBS: 12
       DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
       ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
@@ -144,7 +143,7 @@ jobs:
           # helper that serves the workflow token for github.com instead.
           git config --global credential.https://github.com.helper \
             '!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
-          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 12 --depth 1
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 16 --depth 1
 
       - name: Get stage configuration
         id: stage_config
@@ -174,7 +173,7 @@ jobs:
 
       - name: Build stage
         run: |
-          cmake --build "${BUILD_DIR}" --target "stage-${STAGE_NAME}" therock-artifacts -- -j 32 -k 0
+          cmake --build "${BUILD_DIR}" --target "stage-${STAGE_NAME}" therock-artifacts -- -j 48 -k 0
 
       - name: Report artifacts
         if: ${{ !cancelled() }}
