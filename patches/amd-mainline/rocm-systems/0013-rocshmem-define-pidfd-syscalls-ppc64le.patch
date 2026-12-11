@@ -15,7 +15,7 @@ diff --git a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp b/projects
 index 7a3d9e8..8b4e1f2 100644
 --- a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
 +++ b/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
-@@ -41,13 +41,13 @@
+@@ -41,11 +41,11 @@
  #ifndef __NR_pidfd_open
 -#if defined(__x86_64__) || defined(__aarch64__)
 +#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || defined(__PPC64__)
