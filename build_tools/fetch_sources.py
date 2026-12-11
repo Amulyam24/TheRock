@@ -767,6 +767,13 @@ def apply_patches(args, projects):
         patch_files = list(patch_project_dir.glob("*.patch"))
         patch_files.sort()
         log(f"Applying {len(patch_files)} patches")
+        # Abort any in-flight or stale git am / rebase state from a prior failed run
+        subprocess.run(
+            ["git", "am", "--abort"],
+            cwd=str(project_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         run_command(
             [
                 "git",

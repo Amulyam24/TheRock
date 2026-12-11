@@ -143,6 +143,8 @@ jobs:
           # helper that serves the workflow token for github.com instead.
           git config --global credential.https://github.com.helper \
             '!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
+          # Clean any stale rebase-apply state in submodules from previous failed runs
+          git submodule foreach --recursive 'git am --abort 2>/dev/null || true'
           ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 16 --depth 1
 
       - name: Get stage configuration
