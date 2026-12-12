@@ -774,6 +774,34 @@ def apply_patches(args, projects):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        # Directly remove any stale rebase-apply / rebase-merge directories
+        git_dir = project_dir / ".git"
+        if git_dir.is_file():
+            try:
+                gitdir_content = git_dir.read_text().strip()
+                if gitdir_content.startswith("gitdir:"):
+                    rel_gitdir = gitdir_content.split(":", 1)[1].strip()
+                    resolved_gitdir = (project_dir / rel_gitdir).resolve()
+                    shutil.rmtree(resolved_gitdir / "rebase-apply", ignore_errors=True)
+                    shutil.rmtree(resolved_gitdir / "rebase-merge", ignore_errors=True)
+            except Exception:
+                pass
+        elif git_dir.is_dir():
+            shutil.rmtree(git_dir / "rebase-apply", ignore_errors=True)
+            shutil.rmtree(git_dir / "rebase-merge", ignore_errors=True)
+
+        for rebase_dir in (THEROCK_DIR / ".git").glob("**/rebase-apply"):
+            shutil.rmtree(rebase_dir, ignore_errors=True)
+        for rebase_dir in (THEROCK_DIR / ".git").glob("**/rebase-merge"):
+            shutil.rmtree(rebase_dir, ignore_errors=True)
+
+        # Reset submodule to its pinned revision before applying patches
+        if submodule_revision:
+            run_command(
+                ["git", "reset", "--hard", submodule_revision],
+                cwd=project_dir,
+            )
+
         run_command(
             [
                 "git",
