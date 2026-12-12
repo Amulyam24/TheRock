@@ -8,26 +8,30 @@ where pidfd_open (434) and pidfd_getfd (438) were introduced.
 rocshmem defines fallback syscall numbers for x86_64 and aarch64,
 but omits __powerpc64__ / __PPC64__. Add PowerPC support.
 ---
- projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
+ projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
 
 diff --git a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp b/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
-index 7a3d9e8..8b4e1f2 100644
+index 9072eba..232938b 100644
 --- a/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
 +++ b/projects/rocshmem/src/memory/hip_allocator_vmm_posix.cpp
-@@ -41,11 +41,11 @@
- #ifndef __NR_pidfd_open
--#if defined(__x86_64__) || defined(__aarch64__)
-+#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || defined(__PPC64__)
- #define __NR_pidfd_open 434
+@@ -43,6 +43,8 @@
+ #    define __NR_pidfd_open 434
+ #  elif defined(__aarch64__)
+ #    define __NR_pidfd_open 434
++#  elif defined(__powerpc64__) || defined(__PPC64__)
++#    define __NR_pidfd_open 434
+ #  endif
  #endif
+ #ifndef __NR_pidfd_getfd
+@@ -50,6 +52,8 @@
+ #    define __NR_pidfd_getfd 438
+ #  elif defined(__aarch64__)
+ #    define __NR_pidfd_getfd 438
++#  elif defined(__powerpc64__) || defined(__PPC64__)
++#    define __NR_pidfd_getfd 438
+ #  endif
  #endif
  
- #ifndef __NR_pidfd_getfd
--#if defined(__x86_64__) || defined(__aarch64__)
-+#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || defined(__PPC64__)
- #define __NR_pidfd_getfd 438
- #endif
- #endif
 -- 
 2.39.5 (Apple Git-154)
