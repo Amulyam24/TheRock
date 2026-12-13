@@ -1,0 +1,52 @@
+From 561db2499a413306f70fde001df4fc9b2346c029 Mon Sep 17 00:00:00 2001
+From: therockbot <therockbot@amd.com>
+Date: Fri, 11 Dec 2026 15:51:15 +0530
+Subject: [PATCH] rocjitsu: define SYS_shm* syscalls in syscall_compat.h on
+ powerpc64
+
+manylinux_2_28 kernel headers predate Linux 5.1 and lack direct System V
+IPC syscall numbers on powerpc (395-398 in arch/powerpc/kernel/syscalls/syscall.tbl).
+Define them in syscall_compat.h for interposer.cpp and memory_backing_test.cpp.
+---
+ .../src/rocjitsu/kmd/linux/interposer.cpp         |  1 +
+ .../src/rocjitsu/kmd/linux/syscall_compat.h       | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
+index 4c69b71..c93c3b7 100644
+--- a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
++++ b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/interposer.cpp
+@@ -27,6 +27,7 @@
+ #include "rocjitsu/kmd/linux/remote_driver.h"
+ #include "rocjitsu/kmd/linux/rpc.h"
+ #include "rocjitsu/kmd/linux/simulated_kfd.h"
++#include "rocjitsu/kmd/linux/syscall_compat.h"
+ #include "rocjitsu/kmd/linux/sysfs.h"
+ #include "rocjitsu/vm/amdgpu/hsa_clock.h"
+ #include "rocjitsu/vm/plugins/execution_plugin_group.h"
+diff --git a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/syscall_compat.h b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/syscall_compat.h
+index 2dc760e..dfb7efd 100644
+--- a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/syscall_compat.h
++++ b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/syscall_compat.h
+@@ -22,3 +22,18 @@
+ #define SYS_close_range 436
+ #endif
+ #endif
++
++#if defined(__powerpc64__)
++#ifndef SYS_shmget
++#define SYS_shmget 395
++#endif
++#ifndef SYS_shmctl
++#define SYS_shmctl 396
++#endif
++#ifndef SYS_shmat
++#define SYS_shmat 397
++#endif
++#ifndef SYS_shmdt
++#define SYS_shmdt 398
++#endif
++#endif
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,51 @@
+From 929bfa045ec0b665368f21ddeb291813ffd3ff13 Mon Sep 17 00:00:00 2001
+From: Amulyam24 <amulmek1@in.ibm.com>
+Date: Tue, 22 Dec 2026 13:07:48 +0530
+Subject: [PATCH] rocjitsu: suppress -Wclobbered false-positive in
+ host_signal_wait on ppc64le
+
+GCC 13 on ppc64le emits -Werror=clobbered for `const
+std::chrono::nanoseconds interval` in poll_until_signal(), because
+pthread_cleanup_push expands to a setjmp-style call and GCC cannot prove
+the variable survives it in a register. The variable is assigned exactly
+once before that call and then only read, so the warning is a false
+positive.
+
+A pragma around only the declaration did not silence it, so wrap the
+whole function in a push/pop pragma pair, guarded to GCC (not Clang).
+---
+ .../src/rocjitsu/kmd/linux/host_signal_wait.cpp       | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/host_signal_wait.cpp b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/host_signal_wait.cpp
+index c547c45b..1e629f92 100644
+--- a/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/host_signal_wait.cpp
++++ b/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/kmd/linux/host_signal_wait.cpp
+@@ -38,6 +38,14 @@ void end_notifier_wait(void *notifier) {
+   static_cast<HostSignalWaitNotifier *>(notifier)->end_wait();
+ }
+ 
++// GCC reports -Wclobbered from a late pass, after the declaration-scoped
++// pragma state is gone, so the pragma must enclose the whole function.
++// `interval` is assigned once before pthread_cleanup_push (a setjmp-style
++// call under -fno-exceptions) and only read afterwards: a false positive.
++#if defined(__GNUC__) && !defined(__clang__)
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wclobbered"
++#endif
+ /// @brief Poll with the waiter registered until completion or thread cancellation.
+ void poll_until_signal(HostSignalWaitNotifier &notifier, HostSignalLoad load, void *context,
+                        HostSignalCondition condition, int64_t compare,
+@@ -72,6 +80,9 @@ void poll_until_signal(HostSignalWaitNotifier &notifier, HostSignalLoad load, vo
+   }
+   pthread_cleanup_pop(1);
+ }
++#if defined(__GNUC__) && !defined(__clang__)
++#pragma GCC diagnostic pop
++#endif
+ 
+ } // namespace
+ 
+-- 
+2.39.5 (Apple Git-154)
+
