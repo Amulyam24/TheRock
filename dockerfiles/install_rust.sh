@@ -26,6 +26,10 @@ case "${ARCH}" in
         RUSTUP_TARGET="aarch64-unknown-linux-gnu"
         RUSTUP_SHA256="9732d6c5e2a098d3521fca8145d826ae0aaa067ef2385ead08e6feac88fa5792"
         ;;
+    ppc64le)
+        RUSTUP_TARGET="powerpc64le-unknown-linux-gnu"
+        RUSTUP_SHA256="4bfff85bd3967d988e14567aa9cc6ab0ea386f0ffeff0f9f14d23f0103bf1f97"
+        ;;
     *)
         echo "Unsupported rustup-init architecture: ${ARCH}" >&2
         exit 1
