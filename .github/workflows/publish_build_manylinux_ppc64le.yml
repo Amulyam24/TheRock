@@ -1,0 +1,39 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+name: Publish build_manylinux_ppc64le images
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'ppc64le-builds'
+    paths:
+      - dockerfiles/build_manylinux_ppc64le*.Dockerfile
+      - dockerfiles/package_ubuntu24_04_ppc64le.Dockerfile
+      - dockerfiles/install_*.sh
+      - .github/workflows/publish_build_manylinux_ppc64le.yml
+
+permissions:
+  contents: read
+  # Every job publishes a container image to GHCR.
+  packages: write # zizmor: ignore[excessive-permissions]
+
+jobs:
+  publish_build_manylinux_ppc64le:
+    uses: ./.github/workflows/publish_dockerfile.yml
+    with:
+      DOCKER_FILE_NAME: build_manylinux_ppc64le
+      DOCKER_IMAGE_NAME: therock_build_manylinux_ppc64le
+      # Native ppc64le build on the self-hosted runner.
+      RUNS_ON: ppc64le
+      # GHCR namespaces must be lowercase.
+      IMAGE_OWNER: ${{ github.repository_owner }}
+
+  # Ubuntu image used to assemble the RPMs from the built artifacts.
+  publish_package_ubuntu24_04_ppc64le:
+    uses: ./.github/workflows/publish_dockerfile.yml
+    with:
+      DOCKER_FILE_NAME: package_ubuntu24_04_ppc64le
+      DOCKER_IMAGE_NAME: therock_package_ubuntu24_04_ppc64le
+      RUNS_ON: ppc64le
+      IMAGE_OWNER: ${{ github.repository_owner }}

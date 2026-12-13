@@ -113,6 +113,21 @@ headers and `mpiexec`. OpenMPI is intentionally not bundled in TheRock artifacts
 (to avoid forcing a specific MPI onto users), so it is provided at the system
 level here for the test environment.
 
+### `package_ubuntu24_04_ppc64le.Dockerfile`
+
+| Source .Dockerfile                                                                 | Published package                                                                  |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| [`package_ubuntu24_04_ppc64le.Dockerfile`](package_ubuntu24_04_ppc64le.Dockerfile) | https://github.com/ROCm/TheRock/pkgs/container/therock_package_ubuntu24_04_ppc64le |
+
+ppc64le counterpart of the `no_rocm_image_ubuntu24_04` image that the x86_64
+native package workflow uses to assemble RPMs. It compiles nothing: ROCm is
+built in the manylinux image, and this image only runs `rpmbuild`,
+`createrepo_c` and `patchelf` over the staged artifacts. It is used by the
+`build_rpm_packages` job in
+[`.github/workflows/build_ppc64le_rpm_ci.yml`](/.github/workflows/build_ppc64le_rpm_ci.yml)
+and published by
+[`.github/workflows/publish_build_manylinux_ppc64le.yml`](/.github/workflows/publish_build_manylinux_ppc64le.yml).
+
 ### `rocm_runtime.Dockerfile`
 
 | Source .Dockerfile                                   | Published package |
