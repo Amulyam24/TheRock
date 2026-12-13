@@ -1,0 +1,220 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+# Called by build_ppc64le_rpm_ci.yml for each build stage.
+
+# Reusable workflow: build one TheRock stage on a ppc64le self-hosted runner
+# and stage the resulting artifacts to a local directory on the runner.
+#
+# Like the x86_64 counterpart (multi_arch_build_portable_linux_artifacts.yml)
+# this workflow builds inside the manylinux build container (here the ppc64le
+# image from dockerfiles/build_manylinux_ppc64le.Dockerfile, published by
+# publish_build_manylinux_ppc64le.yml). Unlike x86_64 it:
+#   - Uses THEROCK_LOCAL_STAGING_DIR instead of S3 for artifact storage
+#   - Uses a local-only ccache (no AMD remote cache)
+#   - Skips AWS credential setup and log upload steps (no S3 access required)
+#   - Authenticates git with a credential helper (the image has no gh CLI)
+
+name: Build ppc64le Stage Artifacts
+
+on:
+  workflow_call:
+    inputs:
+      stage_name:
+        type: string
+        required: true
+        description: "Stage name from BUILD_TOPOLOGY.toml (e.g. compiler-runtime)"
+      stage_display_name:
+        type: string
+        required: true
+        description: "Human-readable label shown in the GitHub Actions UI"
+      timeout_minutes:
+        type: number
+        required: true
+        description: "Job timeout in minutes"
+      amdgpu_family:
+        type: string
+        required: false
+        default: ""
+        description: "GPU family for per-arch stages; empty for generic stages"
+      dist_amdgpu_families:
+        type: string
+        required: true
+        description: "Semicolon-separated list of all GPU families for dist targets"
+      rocm_package_version:
+        type: string
+        required: true
+        description: "ROCm package version string passed to CMake"
+      build_runs_on:
+        type: string
+        required: true
+        description: "Runner label of the ppc64le self-hosted runner"
+      container_image:
+        type: string
+        required: true
+        description: "ppc64le manylinux build image (lowercase GHCR reference)"
+      local_staging_dir:
+        type: string
+        required: true
+        description: >-
+          Absolute path on the runner where artifacts are written.
+          Layout: <dir>/<run_id>-linux/<artifact>.tar.zst
+          Must be on a filesystem accessible to all stage jobs in the same run.
+
+permissions:
+  contents: read
+
+jobs:
+  build_stage:
+    name: ${{ inputs.stage_display_name }}
+    runs-on: ${{ inputs.build_runs_on }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    container:
+      image: ${{ inputs.container_image }}
+      # Stage jobs hand artifacts to each other through a host directory, so it
+      # must be visible inside the container at the same path.
+      # The ccache directory lives outside the workspace on the host so it
+      # survives between runs (actions/checkout cleans untracked files in the
+      # workspace). It is a sibling of the staging dir, created by Docker if
+      # missing.
+      volumes:
+        - ${{ inputs.local_staging_dir }}:${{ inputs.local_staging_dir }}
+        - ${{ inputs.local_staging_dir }}-ccache:/ccache
+    env:
+      CCACHE_CONFIGPATH: /ccache/ccache.conf
+      CACHE_DIR: /ccache
+      # setup_ccache.py's local preset caps the cache at 10G, far too small for
+      # LLVM plus per-GPU device code. The environment variable overrides the
+      # config file. Make sure the host disk has this much free space.
+      CCACHE_MAXSIZE: 80G
+      # LLVM links and Flang compiles use many GB each. Sized for ~200 GB RAM / 80 CPU runner.
+      LLVM_PARALLEL_LINK_JOBS: 6
+      FLANG_PARALLEL_COMPILE_JOBS: 12
+      DIST_AMDGPU_FAMILIES: ${{ inputs.dist_amdgpu_families }}
+      AMDGPU_FAMILIES: ${{ inputs.amdgpu_family }}
+      ROCM_PACKAGE_VERSION: ${{ inputs.rocm_package_version }}
+      STAGE_NAME: ${{ inputs.stage_name }}
+      BUILD_DIR: build
+      # Point artifact_manager.py at the local staging directory instead of S3.
+      THEROCK_LOCAL_STAGING_DIR: ${{ inputs.local_staging_dir }}
+
+    steps:
+      - name: Clean workspace before checkout
+        run: |
+          rm -rf .ccache "${BUILD_DIR}" output 2>/dev/null || true
+          chmod -R ugo+rwX . 2>/dev/null || true
+
+      - name: Checkout TheRock
+        timeout-minutes: 10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          persist-credentials: false
+
+      - name: Install python deps
+        run: pip install -r requirements.txt
+
+      - name: Adjust git config
+        run: |
+          # The job runs as root in the container, but the bind-mounted
+          # workspace (and its submodule checkouts) can be owned by the runner
+          # user, so whitelist every path, not just the top-level checkout.
+          git config --global --add safe.directory '*'
+          git config fetch.parallel 10
+
+      - name: Ensure system build dependencies
+        run: |
+          if [ ! -f /usr/include/openssl/ssl.h ] && command -v yum >/dev/null 2>&1; then
+            yum install -y openssl-devel || true
+          fi
+
+      - name: Setup ccache
+        # Local-only cache; the default release-type presets point at AMD's
+        # cluster-internal remote cache, which is unreachable from a fork.
+        run: |
+          ./build_tools/setup_ccache.py \
+            --config-preset local \
+            --dir "$(dirname "$CCACHE_CONFIGPATH")" \
+            --local-path "$CACHE_DIR/ccache"
+
+      - name: Fetch inbound artifacts
+        # Reads from THEROCK_LOCAL_STAGING_DIR (set in env above); no S3/AWS needed.
+        run: |
+          python build_tools/artifact_manager.py fetch \
+            --run-id="${{ github.run_id }}" \
+            --stage="${STAGE_NAME}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --output-dir="${BUILD_DIR}" \
+            --bootstrap
+
+      - name: Fetch submodules
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The image has no gh CLI (no ppc64le release); use a credential
+          # helper that serves the workflow token for github.com instead.
+          git config --global credential.https://github.com.helper \
+            '!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
+          # Clean any stale rebase-apply state in submodules from previous failed runs
+          find .git -name "rebase-apply" -type d -exec rm -rf {} + 2>/dev/null || true
+          find .git -name "rebase-merge" -type d -exec rm -rf {} + 2>/dev/null || true
+          git submodule foreach --recursive 'git am --abort 2>/dev/null || true'
+          # The self-hosted workspace persists between runs. Files that git
+          # ignores inside submodules (e.g. DVC-pulled FlyDSL .hsaco objects)
+          # survive actions/checkout and are never deleted by the DVC pull, so
+          # objects dropped from a newer manifest linger and fail
+          # gen_descriptors.py --check. Remove them; they are re-pulled below.
+          git submodule foreach --recursive 'git clean -ffdxq || true'
+          ./build_tools/fetch_sources.py --stage "${STAGE_NAME}" --jobs 16 --depth 1
+
+      - name: Get stage configuration
+        id: stage_config
+        run: |
+          python build_tools/configure_stage.py \
+            --stage="${STAGE_NAME}" \
+            --amdgpu-families="${AMDGPU_FAMILIES}" \
+            --dist-amdgpu-families="${DIST_AMDGPU_FAMILIES}" \
+            --manylinux \
+            --gha-output
+
+      - name: Install stage python deps
+        if: ${{ steps.stage_config.outputs.pip_install_cmd }}
+        run: | # zizmor: ignore[template-injection]
+          pip install ${{ steps.stage_config.outputs.pip_install_cmd }}
+
+      - name: Configure
+        run: | # zizmor: ignore[template-injection]
+          cmake -B "${BUILD_DIR}" -S . -GNinja \
+            -DTHEROCK_PACKAGE_VERSION="${ROCM_PACKAGE_VERSION}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \
+            -DLLVM_PARALLEL_LINK_JOBS="${LLVM_PARALLEL_LINK_JOBS}" \
+            -DFLANG_PARALLEL_COMPILE_JOBS="${FLANG_PARALLEL_COMPILE_JOBS}" \
+            ${{ steps.stage_config.outputs.cmake_args }}
+
+      - name: Build stage
+        run: |
+          cmake --build "${BUILD_DIR}" --target "stage-${STAGE_NAME}" therock-artifacts -- -j 48 -k 0
+
+      - name: Report artifacts
+        if: ${{ !cancelled() }}
+        run: |
+          echo "Artifacts produced:"
+          ls -lh "${BUILD_DIR}"/artifacts/*.tar.zst 2>/dev/null || \
+            ls -lh "${BUILD_DIR}"/artifacts/*.tar.xz 2>/dev/null || \
+            echo "No artifact archives found"
+
+      - name: Push stage artifacts
+        # Writes to THEROCK_LOCAL_STAGING_DIR (set in env above); no S3/AWS needed.
+        run: |
+          python build_tools/artifact_manager.py push \
+            --run-id="${{ github.run_id }}" \
+            --stage="${STAGE_NAME}" \
+            --build-dir="${BUILD_DIR}"
+
+      - name: Cleanup workspace permissions
+        if: ${{ always() }}
+        run: |
+          chmod -R ugo+rwX "${BUILD_DIR}" . 2>/dev/null || true
+          rm -rf .ccache 2>/dev/null || true
