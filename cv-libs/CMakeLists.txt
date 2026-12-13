@@ -24,6 +24,7 @@ if(THEROCK_ENABLE_RPP)
     BUILD_DEPS
       rocm-half
       therock-googletest
+      therock-simde
     CMAKE_ARGS
       -DROCM_PATH=
       -DBACKEND=HIP

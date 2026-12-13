@@ -71,7 +71,7 @@ index 798995c2a65..81923671b70 100644
 +                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                        const uint32_t *const *c) {
  #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-   bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4);
+   bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4);
 -- 
 2.52.1
 
