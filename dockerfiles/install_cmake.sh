@@ -24,6 +24,11 @@ case "${CMAKE_VERSION}:${ARCH}" in
     3.31.12:aarch64)
         CMAKE_SHA256="846017cab38b185fd5050e1c09e081d71e92e517898521dd5b5483c987720074"
         ;;
+    3.31.10:ppc64le)
+        # Kitware publishes no ppc64le installer; use the PyPI wheel instead.
+        CMAKE_SHA256="a7864605238759a4ae8e3bd1fda2bb03978e3e37df310852662dcf53866413c8"
+        CMAKE_FROM_WHEEL=1
+        ;;
     *)
         echo "Unsupported CMake version/architecture: ${CMAKE_VERSION}/${ARCH}" >&2
         exit 1
@@ -31,6 +36,22 @@ case "${CMAKE_VERSION}:${ARCH}" in
 esac
 
 mkdir -p "${INSTALL_PREFIX}"
+
+if [ "${CMAKE_FROM_WHEEL:-0}" = "1" ]; then
+    # Pin by hash so the wheel cannot change underneath us.
+    printf 'cmake==%s --hash=sha256:%s\n' "${CMAKE_VERSION}" "${CMAKE_SHA256}" \
+        > cmake-requirements.txt
+    python -m pip install --no-deps --only-binary=:all: --require-hashes \
+        --prefix="${INSTALL_PREFIX}" -r cmake-requirements.txt
+    # pip leaves python launcher scripts in bin/; point bin/ at the real
+    # binaries shipped in the wheel so cmake does not depend on python.
+    WHEEL_BIN="$(find "${INSTALL_PREFIX}/lib" -type d -path '*/cmake/data/bin' | head -n1)"
+    for tool in cmake ctest cpack; do
+        ln -sf "${WHEEL_BIN}/${tool}" "${INSTALL_PREFIX}/bin/${tool}"
+    done
+    "${INSTALL_PREFIX}/bin/cmake" --version
+    exit 0
+fi
 
 INSTALLER="cmake-installer.sh"
 curl --silent --fail --show-error --location \
