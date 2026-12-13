@@ -6,9 +6,18 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _find_readelf_cmd() -> str:
+    """Find available readelf command, with fallback to llvm-readelf variants."""
+    for cmd in ("readelf", "llvm-readelf-20", "llvm-readelf", "eu-readelf"):
+        if shutil.which(cmd):
+            return cmd
+    return "readelf"
 
 
 def _get_rpath(filepath: Path):
@@ -18,12 +27,13 @@ def _get_rpath(filepath: Path):
     directly on a binary that has only DT_RUNPATH returns an empty string and
     would cause --set-rpath to wipe the rpath. readelf reads both tags.
     """
+    readelf_cmd = _find_readelf_cmd()
     try:
         out = subprocess.check_output(
-            ["readelf", "-d", str(filepath)],
+            [readelf_cmd, "-d", str(filepath)],
             stderr=subprocess.DEVNULL,
         ).decode()
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
         return None
     m = re.search(r"\(R(?:UN)?PATH\)\s+Library r(?:un)?path: \[(.+)\]", out)
     return m.group(1) if m else None
