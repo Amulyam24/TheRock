@@ -236,7 +236,13 @@ else()
     "LDFLAGS=${CMAKE_SHARED_LINKER_FLAGS} -Wl,-rpath=\\'\\$$\\$$ORIGIN:\\$$\\$$ORIGIN/../lib\\' -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/version.lds"
     # Add -std=gnu17 so workaround GCC 15 build issues for now.
     # See https://github.com/conan-io/conan-center-index/issues/28083
-    "CPPFLAGS=${EXTRA_CPPFLAGS} -std=gnu17")
+    "CPPFLAGS=${EXTRA_CPPFLAGS} -std=gnu17"
+    # Keep the compiler launcher (ccache) out of CPP. ncurses' MKlib_gen.sh
+    # probes the first word of CPP with `--version` and `-dumpversion` to
+    # decide whether to pass -P to the preprocessor. With `ccache` as the
+    # first word the probe fails, -P is dropped, and the line markers left in
+    # the generated lib_gen.c break the build with GCC >= 5.
+    "CPP=${CMAKE_C_COMPILER} -E")
   list(APPEND configure_args
     --with-shared
     # Private names for the shared form, menu and panel libraries.
