@@ -72,6 +72,16 @@ def normalize_artifact_name(name: str) -> str:
     return name
 
 
+def get_host_processor() -> str:
+    """Return the host CPU as a canonical BUILD_TOPOLOGY.toml processor name."""
+    machine = platform_module.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        return "x86_64"
+    if machine in ("aarch64", "arm64", "arm64e", "arm64ec"):
+        return "aarch64"
+    return machine
+
+
 def get_topology() -> BuildTopology:
     """Load the BUILD_TOPOLOGY.toml from the repository root."""
     script_dir = Path(__file__).parent
@@ -136,10 +146,11 @@ def get_artifact_features(
     artifact_names: List[str],
     platform_name: str = "",
     build_dir: Path = None,
+    processor_name: str = "",
 ) -> Set[str]:
     """Resolve artifact names to CMake feature names."""
     return topology.resolve_artifacts_to_features(
-        artifact_names, platform_name, build_dir
+        artifact_names, platform_name, build_dir, processor_name
     )
 
 
@@ -194,6 +205,7 @@ def generate_cmake_args(
     manylinux: bool = False,
     artifact_names: List[str] = None,
     build_dir: Path = None,
+    processor_name: str = "",
 ) -> List[str]:
     """Generate CMake arguments for building a specific stage or artifacts."""
     args = []
@@ -256,10 +268,19 @@ def generate_cmake_args(
     # --stage enables all artifacts in stage
     if artifact_names:
         features = get_artifact_features(
-            topology, artifact_names, platform_name=platform_name, build_dir=build_dir
+            topology,
+            artifact_names,
+            platform_name=platform_name,
+            build_dir=build_dir,
+            processor_name=processor_name,
         )
     elif stage_name:
-        features = get_stage_features(topology, stage_name, platform_name=platform_name)
+        features = get_stage_features(
+            topology,
+            stage_name,
+            platform_name=platform_name,
+            processor_name=processor_name,
+        )
     else:
         features = set()
 
@@ -333,6 +354,13 @@ def main(argv: List[str] = None):
         type=str,
         default=platform_module.system().lower(),
         help=f"Platform for platform-specific CMake args (default: {platform_module.system().lower()})",
+    )
+    parser.add_argument(
+        "--processor",
+        type=str,
+        default=get_host_processor(),
+        help="CPU processor used to skip artifacts listed in disable_processors "
+        f"(default: {get_host_processor()})",
     )
     parser.add_argument(
         "--manylinux",
@@ -454,6 +482,7 @@ def main(argv: List[str] = None):
         manylinux=args.manylinux,
         artifact_names=artifact_list if artifact_list else None,
         build_dir=args.build_dir,
+        processor_name=args.processor,
     )
 
     # Filter out comments if not requested
